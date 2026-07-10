@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Multilink</title>
+  <style>
+    /* Plain, functional styling only. */
+    body {
+      font-family: system-ui, sans-serif;
+      font-size: 15px;
+      color: #222;
+      background: #fff;
+      margin: 0;
+      padding: 24px 16px;
+    }
+    main {
+      max-width: 460px;
+      margin: 0 auto;
+    }
+    h1 {
+      font-size: 20px;
+      margin: 16px 0 4px;
+      overflow-wrap: break-word;
+    }
+    .subtitle {
+      color: #666;
+      font-size: 13px;
+      margin: 0 0 16px;
+    }
+    .link {
+      display: block;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      text-decoration: none;
+    }
+    .link:hover { background: #f0f0f0; }
+    .link .label {
+      display: block;
+      color: #1558d6;
+      overflow-wrap: break-word;
+    }
+    .link .host {
+      display: block;
+      color: #777;
+      font-size: 12px;
+      overflow-wrap: break-word;
+    }
+    .note {
+      color: #666;
+      font-size: 13px;
+      margin-top: 24px;
+    }
+    footer {
+      margin-top: 32px;
+      font-size: 12px;
+      color: #888;
+    }
+    footer a { color: #666; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 id="title">Multilink</h1>
+    <p class="subtitle" id="subtitle"></p>
+    <div id="list"></div>
+    <p class="note" id="note"></p>
+    <footer>
+      Links are decoded from the URL in your browser — nothing is sent to any server.
+      · <a href="privacy.html">Privacy</a>
+    </footer>
+  </main>
+
+  <script>
+    /* Multilink bundle codec — verbatim copy of the extension's
+       shared/bundle.js (format v1). Keep the two files in sync. */
+    (function (root) {
+      "use strict";
+
+      const LIMITS = {
+        MIN_LINKS: 1,
+        MAX_LINKS: 10,
+        MAX_URL: 2048,
+        MAX_LABEL: 100,
+        MAX_TITLE: 80,
+        MAX_FRAGMENT: 8192
+      };
+
+      function base64urlToBytes(str) {
+        if (!/^[A-Za-z0-9_-]+$/.test(str)) return null;
+        const b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+        let bin;
+        try {
+          bin = atob(b64);
+        } catch (e) {
+          return null;
+        }
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes;
+      }
+
+      function safeUrl(url) {
+        if (typeof url !== "string" || url.length === 0 || url.length > LIMITS.MAX_URL) return null;
+        let parsed;
+        try {
+          parsed = new URL(url);
+        } catch (e) {
+          return null;
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+        return parsed;
+      }
+
+      function decode(fragment) {
+        try {
+          if (typeof fragment !== "string" || fragment.length === 0 || fragment.length > LIMITS.MAX_FRAGMENT) {
+            return null;
+          }
+          const bytes = base64urlToBytes(fragment);
+          if (!bytes) return null;
+          const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          const data = JSON.parse(json);
+          if (!data || data.v !== 1 || !Array.isArray(data.l)) return null;
+          if (data.l.length < LIMITS.MIN_LINKS || data.l.length > LIMITS.MAX_LINKS) return null;
+
+          const links = [];
+          for (const item of data.l) {
+            if (!item || typeof item !== "object") return null;
+            const parsed = safeUrl(item.u);
+            if (!parsed) return null;
+            let label = typeof item.b === "string" ? item.b.trim() : "";
+            if (label.length > LIMITS.MAX_LABEL) return null;
+            if (!label) label = parsed.hostname;
+            links.push({ url: item.u, label: label });
+          }
+
+          let title = typeof data.t === "string" ? data.t.trim() : "";
+          if (title.length > LIMITS.MAX_TITLE) return null;
+
+          return { title: title, links: links };
+        } catch (e) {
+          return null;
+        }
+      }
+
+      root.MultilinkBundle = { decode: decode, LIMITS: LIMITS };
+    })(globalThis);
+  </script>
+
+  <script>
+    /* Page logic: decode the fragment and render the link list.
+       All bundle strings are rendered via textContent — never innerHTML. */
+    (function () {
+      "use strict";
+
+      const titleEl = document.getElementById("title");
+      const subtitleEl = document.getElementById("subtitle");
+      const listEl = document.getElementById("list");
+      const noteEl = document.getElementById("note");
+
+      function hostnameOf(url) {
+        try {
+          return new URL(url).hostname;
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function render() {
+        listEl.replaceChildren();
+        const fragment = location.hash.slice(1);
+        const bundle = fragment ? MultilinkBundle.decode(fragment) : null;
+
+        if (!bundle) {
+          titleEl.textContent = "Multilink";
+          subtitleEl.textContent = "";
+          noteEl.textContent = fragment
+            ? "This link is not a valid Multilink bundle. It may be damaged or truncated."
+            : "This page displays link bundles created with the Multilink extension. Follow a bundle link to see its contents here.";
+          return;
+        }
+
+        titleEl.textContent = bundle.title || "Link bundle";
+        subtitleEl.textContent = bundle.links.length + (bundle.links.length === 1 ? " link" : " links");
+        noteEl.textContent = "";
+
+        for (const link of bundle.links) {
+          const a = document.createElement("a");
+          a.className = "link";
+          a.href = link.url;
+          a.rel = "noopener noreferrer";
+
+          const label = document.createElement("span");
+          label.className = "label";
+          label.textContent = link.label;
+
+          const host = document.createElement("span");
+          host.className = "host";
+          host.textContent = hostnameOf(link.url);
+
+          a.append(label, host);
+          listEl.appendChild(a);
+        }
+      }
+
+      window.addEventListener("hashchange", render);
+      render();
+    })();
+  </script>
+</body>
+</html>
